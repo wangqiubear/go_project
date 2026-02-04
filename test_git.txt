@@ -1,1 +1,118 @@
-"kai"
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sync"
+)
+
+type Task struct {
+	Url   string
+	Depth int
+}
+
+func fetch(url string) (string, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return "", err
+	}
+
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
+}
+
+func extractLinks(body string) []string {
+	re := regexp.MustCompile(`href="(http[s]?://[^"]+)"`)
+	matches := re.FindAllStringSubmatch(body, -1)
+
+	var links []string
+	for _, match := range matches {
+		links = append(links, match[1])
+	}
+
+	return links
+}
+
+func worker(taskch chan Task, seen map[string]bool, mu *sync.Mutex, allowhost string, wg *sync.WaitGroup, maxDepth int) {
+	for task := range taskch {
+		func(t Task) {
+			defer wg.Done()
+
+			if t.Depth > maxDepth {
+				return
+			}			
+			
+			mu.Lock()
+
+			if seen[t.Url] {
+				mu.Unlock()
+				return
+			}
+		
+			seen[t.Url] = true
+			mu.Unlock()
+
+			fmt.Println("Fetching:", t.Url, "Depth:", t.Depth)
+
+			html, err := fetch(t.Url)
+
+			if err != nil {
+				fmt.Println("Fetch Failed:", err)
+				return
+			}
+
+			links := extractLinks(html)
+
+			for _, link := range links {
+				u, err := url.Parse(link)
+
+				if err != nil {
+					continue
+				}
+
+				if u.Host != allowhost {
+					continue
+				}
+
+				wg.Add(1)
+
+				taskch <- Task{
+					Url:   link,
+					Depth: t.Depth + 1,
+				}
+			}
+		}(task)
+	}
+}
+
+func main() {
+
+	taskch := make(chan Task, 100)
+
+	taskch <- Task{
+		Url:   "https://www.myzaker.com/",
+		Depth: 0,
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	seen := make(map[string]bool)
+	allowhost := "www.myzaker.com"
+	maxDepth := 3
+
+	wg.Add(1)
+
+	for i := 0; i < 20; i++ {
+		go worker(taskch, seen, &mu, allowhost, &wg, maxDepth)
+	}
+
+	wg.Wait()
+}
